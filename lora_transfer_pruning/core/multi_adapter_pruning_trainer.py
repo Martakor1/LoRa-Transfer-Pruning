@@ -1,4 +1,4 @@
-from typing import Any, cast
+from typing import Any, cast, override
 
 from peft import PeftModel
 import torch
@@ -46,6 +46,7 @@ class MultiAdapterPruningTrainer(SFTTrainer):
         #for many adapters grad_norms summed, so we need to scale max_grad_norm
         self.args.max_grad_norm *= len(self.task_names) ** 0.5
 
+    @override
     def training_step(
         self,
         model: PeftModel,
@@ -80,3 +81,12 @@ class MultiAdapterPruningTrainer(SFTTrainer):
         #if we froze all other params except adapter's, step will be correct
         
         #otherwise optimizer will update params with sum of .backward() of different adapters, which is not what we want
+
+    @override
+    def floating_point_ops(self, inputs: dict[str, torch.Tensor | Any]) -> int:
+        '''Make this due to the fact, that real Trainer class use heuristic for FLOPS.
+        But that heuristic use `self.model.num_parameters()` that is very computationally expensive
+        and called in every training step.
+        This metric is used only for logging.
+        '''
+        return 0
