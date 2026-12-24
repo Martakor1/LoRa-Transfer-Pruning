@@ -7,7 +7,8 @@ from transformer_lens.model_bridge.generalized_components.linear import LinearBr
 from transformers import PreTrainedConfig
 from transformers.models.deepseek_v2.modeling_deepseek_v2 import DeepseekV2Model
 from transformers.models.gemma4.modeling_gemma4 import Gemma4TextAttention
-from lora_transfer_pruning.core import tl_utils
+from lora_transfer_pruning.core.transformer_lens import tl_utils
+from lora_transfer_pruning.core.transformer_lens.expert_bank_bridge import ExpertBankBridge
 from lora_transfer_pruning.core.prune_task_type import GroupPruneTask
 from lora_transfer_pruning.adapter.quantization.torchao_quantizer_int4.torchao_int4_linear import TorchAOInt4Linear
 
@@ -21,7 +22,6 @@ from .tp_utils import get_active_module_in_dep_graph_from_linear_bridge
 from . import tp_utils
 from .universal.gemma4_group_builder import Gemma4GroupBuilder
 from .custom_pruners import PackedLinearDepGraphOnlyPruner
-from lora_transfer_pruning.core.tl_adapters import ExpertBridge
 from torch_pruning.pruner.function import BasePruningFunc
 
 class TorchPruningGroupBuilder:
@@ -72,12 +72,12 @@ class TorchPruningGroupBuilder:
     @staticmethod
     def _trace_all_experts(model_bridge: TransformerBridge) -> list[torch.Tensor]:
         with torch.autograd.graph.save_on_cpu(pin_memory=False): #todo benefits of pin?
-            expert_list_modules = [
-                module for name, module in model_bridge.named_modules()
-                if name.rsplit('.', 1)[-1] == 'experts' and isinstance(module, nn.ModuleList)
+            expert_banks = [
+                (name, module)
+                for name, module in model_bridge.named_modules()
+                if isinstance(module, ExpertBankBridge) and len(module)
             ]
-            experts = cast(list[ExpertBridge], [expert for expert_list in expert_list_modules for expert in expert_list])
-            if not experts:
+            if not expert_banks:
                 return []
             
             extra_outputs = []
@@ -85,10 +85,10 @@ class TorchPruningGroupBuilder:
                 [1, model_bridge.config.hidden_size], device=model_bridge.device, dtype=model_bridge.dtype,
                 requires_grad=True,
             )
-            for expert in experts:
-                print(f"Tracing expert {tl_utils.get_absolute_tl_name(expert)} with synthetic input")
-
-                extra_outputs.append(expert(synthetic_input))
+            for name, bank in expert_banks:
+                for i, expert in enumerate(bank):
+                    print(f"Tracing expert {name}.{i} with synthetic input")
+                    extra_outputs.append(expert(synthetic_input))
 
             return extra_outputs
 

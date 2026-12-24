@@ -45,7 +45,22 @@ class PeftLoraInjector(LoraInjector):
     def disable_peft_config_converting_for_difused_experts(
         base_model: PreTrainedModel,
     ) -> Generator[None, None, None]:
-        """Temporarily skip PEFT's target conversion for a model with separate experts."""
+        """Temporarily skip PEFT's target (module) conversion for a model with separate experts.
+
+        For some MoE architectures, Transformers v5 replaced per-expert linear
+        layers with weights stacked into 3D tensors. PEFT uses the architecture's
+        checkpoint mapping (gate_proj -> gate_up_proj, etc...) to rewrite LoRA targets for that layout. For example,
+        it can replace ``gate_proj`` and ``up_proj`` in ``target_modules`` with
+        ``gate_up_proj`` in ``target_parameters``, or reject ``up_proj`` alone.
+
+        Defusing the experts changes the module tree but not the model type.
+        The fused parameter no longer exists, and projections such as
+        ``experts.0.up_proj`` can be targeted independently. Keep the original
+        targets so PEFT attaches LoRA directly to those modules.
+
+        Only bypass conversion for this model during adapter injection.
+        Other models still use PEFT's converter, which is restored on exit.
+        """
         has_separate_experts = is_transformers_ge_v5 and any(
             name.endswith(".experts") and any(key.isdecimal() for key, _ in module.named_children())
             for name, module in base_model.named_modules()

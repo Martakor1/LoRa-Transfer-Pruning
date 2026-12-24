@@ -5,7 +5,7 @@ LocalPruning experiment. Only valid for its unchanged Qwen checkpoint/architectu
 """
 import json
 from experiments.qlora.torchao_exploration.train_qwen_torchao_simpruning import (
-    TransformerBridge, ArchitectureAdapterFactory, Qwen3MoeWithExpertBridges,
+    TransformerBridge, ArchitectureAdapterFactory, Qwen3MoeArchitectureAdapterDefusedExperts,
     GPTQ_MODEL, HERE, audit_masks, ModelPruneTask, GroupPruneTask,
 )
 from lora_transfer_pruning.core.pruning_instrumentor import PruningInstrumentor
@@ -15,7 +15,7 @@ import torch
 
 def wrap_qwen(model):
     trainable = {id(p) for p in model.parameters() if p.requires_grad}
-    ArchitectureAdapterFactory.register_adapter('Qwen3MoeForCausalLM', Qwen3MoeWithExpertBridges)
+    ArchitectureAdapterFactory.register_adapter('Qwen3MoeForCausalLM', Qwen3MoeArchitectureAdapterDefusedExperts)
     bridge = TransformerBridge.boot_transformers(GPTQ_MODEL, hf_model=model.get_base_model(), dtype=torch.float16)
     assert trainable <= {id(p) for p in model.parameters()}
     for p in model.parameters():

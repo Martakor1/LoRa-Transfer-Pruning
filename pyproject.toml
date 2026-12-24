@@ -6,7 +6,7 @@
 name = "transfer-pruning-sandbox"
 version = "0.0.1"
 
-requires-python = "==3.10.0"
+requires-python = "==3.13.*"
 
 dependencies = [
     "matplotlib>=3.7.5",
@@ -37,6 +37,10 @@ transformer_lens = [
     #--no-build-isolation need for it (too see torch from gptqmodel when install)
     "huggingface-hub>=1.23.0",
     "kernels>=0.12,<0.13",
+    "llmcompressor==0.12.0",
+    "peft==0.20.0",
+    "torchao==0.17.0",
+    "trl==0.29.1",
     "mlflow>=3.17.0",
     "boto3>=1.43.109",
     "optimum>=2.2.0",
@@ -50,12 +54,9 @@ transformer_lens = [
 ]
 
 [tool.uv.sources]
-# Concat dimension fix; keep the revision aligned with .github/requirements-cpu.txt.
-torch-pruning = { git = "https://github.com/Martakor1/Torch-Pruning.git", rev = "d451c2f2d94f09d4281be48a1e9040ebf01906cb" }
-transformer-lens = {
-    path = "../TransformerLens", 
-    editable = true,
-}
+# Split/concat index mapping fix; keep the revision aligned with .github/requirements-cpu.txt.
+torch-pruning = { git = "https://github.com/Martakor1/Torch-Pruning.git", rev = "bec10f4bad33f42d879a178f1d03917425bd666e" }
+transformer-lens = { path = "../TransformerLens", editable = true }
 torch = { index = "pytorch-cu128", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }
 torchvision = { index = "pytorch-cu128", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }
 

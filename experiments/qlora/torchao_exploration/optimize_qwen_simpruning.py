@@ -8,7 +8,7 @@ import torch
 from transformer_lens.model_bridge.generalized_components.base import GeneralizedComponent
 from transformer_lens.model_bridge.generalized_components.position_embeddings_attention import PositionEmbeddingsAttentionBridge
 from transformer_lens.model_bridge.generalized_components.linear import LinearBridge
-from lora_transfer_pruning.core.tl_adapters import ExpertBridge
+from lora_transfer_pruning.core.transformer_lens.expert_bank_bridge import ExpertBridge
 
 
 def prepare_async_rmsnorm(module):

@@ -15,7 +15,7 @@ import torch_pruning as tp
 from transformer_lens.model_bridge.transformer_bridge import TransformerBridge
 from transformer_lens.factories.architecture_adapter_factory import ArchitectureAdapterFactory
 from transformer_lens.model_bridge.generalized_components.linear import LinearBridge
-from lora_transfer_pruning.core.tl_adapters import Qwen3MoeWithExpertBridges
+from lora_transfer_pruning.core.transformer_lens.model_adapters import Qwen3MoeArchitectureAdapterDefusedExperts
 from lora_transfer_pruning.core.prune_task_type import GroupPruneTask, ModelPruneTask
 from lora_transfer_pruning.usecase.local_pruning import LocalPruning
 from lora_transfer_pruning.adapter.torch_pruning.tp_utils import iter_pruned_linear_hooks
@@ -45,7 +45,7 @@ class TorchAOGraphOnlyPruner(tp.pruner.function.BasePruningFunc):
 def prepare_simpruning(model, tokenizer, train, trainer, output):
     started = time.perf_counter()
     trainable_ids = {id(p) for p in model.parameters() if p.requires_grad}
-    ArchitectureAdapterFactory.register_adapter("Qwen3MoeForCausalLM", Qwen3MoeWithExpertBridges)
+    ArchitectureAdapterFactory.register_adapter("Qwen3MoeForCausalLM", Qwen3MoeArchitectureAdapterDefusedExperts)
     bridge = TransformerBridge.boot_transformers(
         GPTQ_MODEL, hf_model=model.get_base_model(), dtype=torch.float16,
     )

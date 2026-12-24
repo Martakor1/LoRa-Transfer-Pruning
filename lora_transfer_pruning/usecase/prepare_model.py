@@ -6,12 +6,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from lora_transfer_pruning.port.lora_injector import LoraInjector
-from lora_transfer_pruning.port.model_bridger import ModelBridger
 from lora_transfer_pruning.port.model_loader import ModelLoader
+from lora_transfer_pruning.port.model_pretrain_acceleration import ModelPretrainAcceleration
 from lora_transfer_pruning.port.model_quantizer import LayerFilter, ModelQuantizer
 
 if TYPE_CHECKING:
     import torch
+    from lora_transfer_pruning.core.transformer_lens.model_bridger import ModelBridger
     from peft import LoraConfig, PeftModel
     from transformer_lens.model_bridge import TransformerBridge
     from transformers import PreTrainedModel, PreTrainedTokenizerBase
@@ -23,9 +24,11 @@ class PrepareModelUseCase:
     def __init__(
         self,
         loader: ModelLoader | None = None,
+        expert_defuser: ExpertDefuser | None = None,
         lora: LoraInjector | None = None,
         quantizer: ModelQuantizer | None = None,
         bridger: ModelBridger | None = None,
+        pretrain_accelerator: ModelPretrainAcceleration | None = None,
     ) -> None:
         """Use the supplied adapters or the defaults for each stage."""
         if loader is None:
@@ -45,14 +48,25 @@ class PrepareModelUseCase:
 
             quantizer = TorchAOQuantizerInt4()
         if bridger is None:
-            from lora_transfer_pruning.adapter.bridging.transformer_lens_bridge_adapter import TransformerLensBridgeAdapter
+            from lora_transfer_pruning.core.transformer_lens.model_bridger import ModelBridger
 
-            bridger = TransformerLensBridgeAdapter()
+            bridger = ModelBridger()
+        if pretrain_accelerator is None:
+            from lora_transfer_pruning.adapter.model_pretrain_acceleration.model_pretrain_accelerator import ModelPretrainAccelerator
 
+            pretrain_accelerator = ModelPretrainAccelerator()
+            
+        if expert_defuser is not None:
+            from lora_transfer_pruning.adapter.expert_defusion.llm_compressor_expert_defuser import LLMCompressorExpertDefuser
+            
+            expert_defuser = LLMCompressorExpertDefuser()
+            
         self._loader = loader
+        self._expert_defuser = expert_defuser
         self._lora = lora
         self._quantizer = quantizer
         self._bridger = bridger
+        self._pretrain_accelerator = pretrain_accelerator
 
     def load_quantize_lora_and_bridge(
         self,
@@ -62,8 +76,9 @@ class PrepareModelUseCase:
         device: torch.device | str,
         dtype: torch.dtype | Literal["auto"] = "auto",
         defuse_experts: bool = True,
+        accelerate: bool = True,
     ) -> TransformerBridge:
-        """Load -> quantize -> inject LoRA -> and bridge the model in that order.
+        """Load -> defuse ->quantize -> inject LoRA -> bridge -> accelerate before training.
 
         Args:
             model_name: Hugging Face model ID or local checkpoint path.
@@ -71,11 +86,22 @@ class PrepareModelUseCase:
             device: Device on which to perform quantization.
             dtype: Dtype to use when loading weights. Auto follows the checkpoint.
             defuse_experts: Whether to split fused MoE experts during loading.
+            accelerate: Apply pretrain acceleration after bridging. Disable it if
+                you will still replace parameters, and only then call `pretrain_accelerate`.
         """
         model = self.load_model(model_name, dtype=dtype, defuse_experts=defuse_experts)
+        if (not isinstance(self._loader, GPTQModelLoader)): #TODO this is heuristic to determine if the model has already defused experts, 
+            # suppose that HuggingFaceModelLoader load MOE fused experts,
+            # and GPTQModelLoader load already defused experts, so we don't need to defuse twice.
+            model = self.defuse_experts(model)
         model = self.quantize(model, device=device)
         adapted_model = self.add_lora(model, lora_config)
-        return self.bridge_model(adapted_model)
+        bridge = self.bridge_model(adapted_model)
+        return self.pretrain_accelerate(bridge) if accelerate else bridge
+
+    def pretrain_accelerate(self, bridge: TransformerBridge) -> TransformerBridge:
+        """Patch training bookkeeping after the bridge's parameter set is stable."""
+        return self._pretrain_accelerator.apply_acceleration_patch(bridge)
 
     def load_model(
         self,
@@ -83,7 +109,7 @@ class PrepareModelUseCase:
         *,
         dtype: torch.dtype | Literal["auto"] = "auto",
         device_map: str | dict[str, str | int | torch.device] | torch.device | int | None = None,
-        defuse_experts: bool = True,
+        defuse_experts: bool = True, #for GPTQModelLoader TODO replace this parameter?
         **options: Any,
     ) -> PreTrainedModel:
         """Load the checkpoint and optionally split fused MoE expert weights."""
@@ -91,6 +117,10 @@ class PrepareModelUseCase:
             model_name, dtype=dtype, device_map=device_map,
             defuse_experts=defuse_experts, **options,
         )
+        
+    def defuse_experts(self, model: PreTrainedModel) -> PreTrainedModel:
+        """Split fused MoE expert weights into separate modules."""
+        return self._expert_defuser.defuse(model)
 
     def add_lora(
         self,

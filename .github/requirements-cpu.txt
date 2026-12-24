@@ -3,9 +3,10 @@
 torch==2.10.0+cpu
 torchvision==0.25.0+cpu
 transformers==5.9.0
+llmcompressor==0.12.0
 peft==0.20.0
-# Fork fixes unsigned concat dimensions (upstream #532).
-torch-pruning @ git+https://github.com/Martakor1/Torch-Pruning.git@d451c2f2d94f09d4281be48a1e9040ebf01906cb
+# Split/concat index mapping fix; keep the revision aligned with pyproject.toml.
+torch-pruning @ git+https://github.com/Martakor1/Torch-Pruning.git@bec10f4bad33f42d879a178f1d03917425bd666e
 pytest==9.1.1
 matplotlib>=3.7.5
 # Patched bridge/capture API, pinned to the revision used by this project.

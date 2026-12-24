@@ -54,3 +54,13 @@ There are many quantization schemes supported in the example scripts:
     The W4A8 AWQ is an extension of the INT4 AWQ quantization that it also uses FP8 for activation for more speed up and acceleration.
 
     The NVFP4 is one of the new FP4 formats supported by NVIDIA Blackwell GPU and demonstrates good accuracy compared with other 4-bit alternatives. NVFP4 can be applied to both model weights as well as activations, providing the potential for both a significant increase in math throughput and reductions in memory footprint and memory bandwidth usage compared to the FP8 data format on Blackwell. For higher accuracy with NVFP4 PTQ, we recommend nvfp4_mlp_only, nvfp4_experts_only, or nvfp4_omlp_only. nvfp4_mlp_only restricts NVFP4 quantization to MLP (and MoE) layers only, leaving attention layers in higher precision. nvfp4_experts_only quantizes only expert layers (*mlp.experts* and *block_sparse_moe*), ideal for MoE models. nvfp4_omlp_only extends MLP-only by also quantizing the o_proj layer, providing a middle ground between full NVFP4 and MLP-only quantization.
+
+
+About versions:
+
+| Технология | Ограничение, которое тогда обнаружили |
+|---|---|
+| **Axolotl + NVFP4 + Marlin backward** | Python ≥ 3.12, PyTorch ≥ 2.13 |
+| TorchAO INT4 (наш вариант) | Работает на Python 3.10, PyTorch 2.10 |
+| MaskedTensor | Уже доступен в PyTorch 2.10, но экспериментальный |
+| LLM Compressor 0.16.0 | Python ≥ 3.11, PyTorch ≥ 2.12, Transformers ≥ 5.24 |
