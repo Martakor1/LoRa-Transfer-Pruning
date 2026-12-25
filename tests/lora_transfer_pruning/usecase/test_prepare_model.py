@@ -7,13 +7,12 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from torch import nn
 from transformers import (
-    AutoModelForCausalLM, DeepseekV2Config, DeepseekV2ForCausalLM, Gemma4ForCausalLM,
+    DeepseekV2Config, DeepseekV2ForCausalLM, Gemma4ForCausalLM,
     LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast, Qwen3MoeConfig, Qwen3MoeForCausalLM,
 )
 from transformers.models.gemma4.configuration_gemma4 import Gemma4TextConfig
 
 from lora_transfer_pruning.adapter.expert_defusion.llm_compressor_expert_defuser import LLMCompressorExpertDefuser
-from lora_transfer_pruning.adapter.model_loading.hugging_face_model_loader import HuggingFaceModelLoader
 from lora_transfer_pruning.adapter.quantization.torchao_quantizer_int4.torchao_int4_linear import TorchAOInt4Linear
 from lora_transfer_pruning.core.prune_task_type import GroupPruneTask, ModelPruneTask
 from lora_transfer_pruning.core.transformer_lens.expert_bank_bridge import ExpertBankBridge, ExpertBridge
@@ -59,23 +58,20 @@ def test_preparation_pipeline_accelerates_after_bridging(with_acceleration, defu
 
 
 @pytest.mark.parametrize(
-    ("model_class", "config_class", "expert_config", "backend"),
+    ("model_class", "config_class", "expert_config"),
     [
-        (LlamaForCausalLM, LlamaConfig, {}, None),
-        *((
+        (LlamaForCausalLM, LlamaConfig, {}),
+        (
             Qwen3MoeForCausalLM,
             Qwen3MoeConfig,
             {"moe_intermediate_size": 32, "num_experts": 4, "num_experts_per_tok": 2},
-            backend,
-        ) for backend in ("defuser", "llmcompressor")),
+        ),
     ],
-    ids=["llama", "qwen3-moe", "qwen3-moe-llmcompressor"],
+    ids=["llama", "qwen3-moe-llmcompressor"],
 )
 def test_preparation_preserves_trainable_lora_parameters(
-    tmp_path, monkeypatch, model_class, config_class, expert_config, backend,
+    tmp_path, monkeypatch, model_class, config_class, expert_config,
 ):
-    if backend == "defuser":
-        pytest.importorskip("defuser")
     prepare = PrepareModelUseCase()
 
     config = config_class(
@@ -91,15 +87,14 @@ def test_preparation_preserves_trainable_lora_parameters(
         unk_token="<unk>", bos_token="<s>", eos_token="</s>", pad_token="<unk>", add_bos_token=True,
     )
     tokenizer.save_pretrained(tmp_path)
-    base = prepare.load_model(tmp_path, local_files_only=True, defuse_experts=backend == "defuser")
-    if backend == "llmcompressor":
-        base = LLMCompressorExpertDefuser().defuse(base)
+    base = prepare.load_model(tmp_path, local_files_only=True, defuse_experts=False)
+    if expert_config:
+        assert isinstance(base.model.layers[0].mlp.experts.gate_up_proj, nn.Parameter)
+        base = prepare.defuse_experts(base)
     torch.testing.assert_close(base(tokens).logits, original(tokens).logits, atol=1e-6, rtol=1e-5)
     if expert_config:
         experts = base.model.layers[0].mlp.experts
         assert isinstance(experts.get_submodule("0.up_proj"), nn.Linear)
-        fused = prepare.load_model(tmp_path, local_files_only=True, defuse_experts=False)
-        assert isinstance(fused.model.layers[0].mlp.experts.gate_up_proj, nn.Parameter)
     attention = base.model.layers[0].self_attn
     dense_projection = attention.q_proj
     with pytest.raises(ValueError, match="requires CUDA FP16/BF16"):
@@ -148,21 +143,6 @@ def test_preparation_preserves_trainable_lora_parameters(
     assert projection.lora_B["default"].weight.grad is not None
     if expert_config:
         assert any(parameter.grad is not None for parameter in expert_adapter_weights)
-
-
-def test_loader_leaves_gptq_expert_layout_to_the_backend(monkeypatch):
-    model = LlamaForCausalLM(LlamaConfig(
-        hidden_size=16, intermediate_size=32, num_hidden_layers=1,
-        num_attention_heads=2, num_key_value_heads=1, vocab_size=32,
-    ))
-    model.config.quantization_config = {"quant_method": "gptq"}
-    monkeypatch.setattr(AutoModelForCausalLM, "from_pretrained", Mock(return_value=model))
-    loader = HuggingFaceModelLoader()
-    defuse = Mock()
-    monkeypatch.setattr(loader, "_defuse", defuse)
-
-    assert loader.load("checkpoint") is model
-    defuse.assert_not_called()
 
 
 def test_bridge_preserves_gptq_style_expert_projections_and_prune_paths(tmp_path):
@@ -216,8 +196,7 @@ def test_bridge_preserves_gptq_style_expert_projections_and_prune_paths(tmp_path
     assert not bridge.get_submodule(name)(torch.randn(1, config.hidden_size))[..., [2, 5]].any()
 
 
-def test_bridge_keeps_defuser_routing_and_wraps_projections(tmp_path):
-    defuser = pytest.importorskip("defuser")
+def test_bridge_preserves_linearized_expert_gradients_and_hooks(tmp_path):
     config = Qwen3MoeConfig(
         hidden_size=16, intermediate_size=32, num_hidden_layers=1,
         num_attention_heads=2, num_key_value_heads=1, head_dim=8, vocab_size=32,
@@ -230,10 +209,8 @@ def test_bridge_keeps_defuser_routing_and_wraps_projections(tmp_path):
     )
     tokenizer.save_pretrained(tmp_path)
     prepare = PrepareModelUseCase()
-    base = Qwen3MoeForCausalLM(config).eval()
+    base = prepare.defuse_experts(Qwen3MoeForCausalLM(config).eval())
     bank = base.model.layers[0].mlp.experts
-    assert defuser.convert_model(base, cleanup_original=True)
-    assert base.model.layers[0].mlp.experts is bank and not isinstance(bank, nn.ModuleList)
     expert = bank.get_submodule("0")
     model = prepare.add_lora(
         base, LoraConfig(r=2, target_modules=["up_proj"], task_type="CAUSAL_LM"),

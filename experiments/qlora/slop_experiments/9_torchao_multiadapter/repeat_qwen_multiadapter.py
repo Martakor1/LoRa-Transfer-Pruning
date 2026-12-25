@@ -22,7 +22,7 @@ ORDER_SEED = 20261118
 
 
 def run_repeats(output, prepared):
-    files = ('config.json', 'preparation.json', 'plans.json', 'data.pt', 'initial_adapter.pt')
+    files = ('config.json', 'preparation.json', 'data.pt', 'initial_adapter.pt')
     for name in files:
         if not (prepared / name).is_file():
             raise FileNotFoundError(prepared / name)

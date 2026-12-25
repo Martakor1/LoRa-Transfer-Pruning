@@ -108,6 +108,22 @@ def prepare(root, cfg):
     ), indent=2))
 
 
+def expand_plan(bridge, mask):
+    """Reconstruct this experiment's shared per-head and per-expert masks."""
+    rows = []
+    for layer in mask['layers']:
+        kv_heads = bridge.blocks[layer].attn._original_component.config.num_key_value_heads
+        for hook in ('q.hook_out', 'o.hook_in', 'v.hook_out', 'k.hook_out'):
+            heads = mask['query_heads'] if hook.startswith(('q.', 'o.')) else kv_heads
+            indices = [h * mask['head_dim'] + i for h in range(heads) for i in mask['head_indices']]
+            rows.append(dict(hook=f'blocks.{layer}.attn.{hook}', removed_indices=indices))
+    for layer in mask['layers']:
+        for i in range(len(bridge.blocks[layer].mlp.experts)):
+            for hook in ('up_proj.hook_out', 'down_proj.hook_in', 'gate_proj.hook_out'):
+                rows.append(dict(hook=f'blocks.{layer}.mlp.experts.{i}.{hook}', removed_indices=mask['mlp_indices']))
+    return rows
+
+
 def apply_plan(model, bridge, rows, adapter):
     """Same outer-boundary replay as the optimized single-adapter experiment."""
     boundaries = []
@@ -261,7 +277,10 @@ def run(root, cfg, mode, prepared_dir=None):
     del initial
     data = torch.load(prepared_dir/'data.pt', weights_only=True)
     train, evaluation = Dataset.from_dict(data['train']), Dataset.from_dict(data['eval'])
-    manifests = json.loads((prepared_dir/'plans.json').read_text())
+    plans_path = prepared_dir/'plans.json'
+    manifests = json.loads(plans_path.read_text()) if plans_path.exists() else {
+        name: expand_plan(bridge, preparation['masks'][name]) for name in names
+    }
     boundaries = {name: apply_plan(model, bridge, manifests[name], name) for name in names}
     TorchPruningGroupMapper.prepare_all_norms(bridge)
     tasks, description = make_tasks(bridge)
