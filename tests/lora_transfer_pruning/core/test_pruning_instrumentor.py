@@ -1,10 +1,26 @@
 """Tests for lora_transfer_pruning.core.pruning_instrumentor."""
 
+from types import SimpleNamespace
+
 import torch
 from torch import nn
 
 from lora_transfer_pruning.core.pruning_instrumentor import PruningInstrumentor
+from transformer_lens.hook_points import HookPoint
 from transformer_lens.model_bridge.generalized_components.linear import LinearBridge
+
+
+def test_mla_scaling_follows_only_the_active_adapter():
+    attn = SimpleNamespace(qk_head_dim=10, hook_attn_scores=HookPoint())
+    active = []
+    for name, count in (("prune30", 3), ("prune60", 6)):
+        PruningInstrumentor.prepare_mla_attention_bridge_for_pruning(
+            attn, torch.arange(count), lambda: active, name
+        )
+    scores = torch.ones(1, 1, 2, 2)
+    for name, width in (("prune30", 7), ("prune60", 4), ("other", 10)):
+        active[:] = [name]
+        torch.testing.assert_close(attn.hook_attn_scores(scores), scores * (10 / width) ** 0.5)
 
 
 def test_activation_pruning_matches_pruned_linear_weight_without_bias() -> None:
