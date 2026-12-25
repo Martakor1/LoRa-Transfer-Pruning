@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from lora_transfer_pruning.adapter.model_loading.gptq_model_loader import GPTQModelLoader
+from lora_transfer_pruning.port.expert_defuser import ExpertDefuser
 from lora_transfer_pruning.port.lora_injector import LoraInjector
 from lora_transfer_pruning.port.model_loader import ModelLoader
 from lora_transfer_pruning.port.model_pretrain_acceleration import ModelPretrainAcceleration
@@ -56,7 +58,7 @@ class PrepareModelUseCase:
 
             pretrain_accelerator = ModelPretrainAccelerator()
             
-        if expert_defuser is not None:
+        if expert_defuser is None:
             from lora_transfer_pruning.adapter.expert_defusion.llm_compressor_expert_defuser import LLMCompressorExpertDefuser
             
             expert_defuser = LLMCompressorExpertDefuser()
@@ -89,10 +91,10 @@ class PrepareModelUseCase:
             accelerate: Apply pretrain acceleration after bridging. Disable it if
                 you will still replace parameters, and only then call `pretrain_accelerate`.
         """
-        model = self.load_model(model_name, dtype=dtype, defuse_experts=defuse_experts)
-        if (not isinstance(self._loader, GPTQModelLoader)): #TODO this is heuristic to determine if the model has already defused experts, 
-            # suppose that HuggingFaceModelLoader load MOE fused experts,
-            # and GPTQModelLoader load already defused experts, so we don't need to defuse twice.
+        # GPTQ owns its expert layout. Otherwise let the injected defuser handle it once.
+        is_gptq = isinstance(self._loader, GPTQModelLoader)
+        model = self.load_model(model_name, dtype=dtype, defuse_experts=is_gptq and defuse_experts)
+        if defuse_experts and not is_gptq:
             model = self.defuse_experts(model)
         model = self.quantize(model, device=device)
         adapted_model = self.add_lora(model, lora_config)

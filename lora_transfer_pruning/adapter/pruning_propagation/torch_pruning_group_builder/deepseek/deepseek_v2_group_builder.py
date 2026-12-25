@@ -36,8 +36,7 @@ class DeepseekV2GroupBuilder:
 
         nope_idxs = local_idxs[local_idxs < nope_dim]
         rope_idxs = local_idxs[local_idxs >= nope_dim] - nope_dim
-        rope_idxs = IndexUtils.close_complex_rope_pairs(
-            rope_idxs)
+        rope_idxs = IndexUtils.close_complex_rope_pairs(rope_idxs)
 
         q_local_idxs = torch.cat([nope_idxs, rope_idxs + nope_dim])
         q_idxs = IndexUtils.manually_indices_repeating(
@@ -48,7 +47,7 @@ class DeepseekV2GroupBuilder:
             raise NotImplementedError(
                 f"Can't automatically map indices from k head to v, their shapes not equal ({nope_dim} != {value_dim}). Please provide kv_lora_idxs manually.")
         kv_b_idxs = IndexUtils.manually_indices_repeating(
-            # nope_idxs + nope_dim]) #TODO does we want to prune v out the same as k?
+            # nope_idxs + nope_dim]) #TODO do we want to prune v out the same as k? (now prune Q and K the same way, but no V pruned at all, because Q and K annihilate the inner dimension=192 in dot product)
             num_heads, nope_dim + value_dim, torch.cat([nope_idxs])
         )
         # kv_a output: [KV latent | shared K-RoPE]; latent remains untouched.
@@ -83,12 +82,15 @@ class DeepseekV2GroupBuilder:
         elif (kv_lora_idxs is None):
             kv_lora_idxs = torch.tensor([], device=device)
 
+        kv_lora_idxs = kv_lora_idxs.to(device=device, dtype=torch.long)
         if (torch.any(kv_lora_idxs < 0).item() or torch.any(kv_lora_idxs >= hf_attn.kv_lora_rank).item()):
             raise IndexError(
                 f"kv_lora_idxs must be in [0, {hf_attn.kv_lora_rank}), "
                 f"got {kv_lora_idxs.tolist()}."
             )
         kv_lora_idxs = torch.unique(kv_lora_idxs, sorted=True)
+        if len(kv_lora_idxs) == hf_attn.kv_lora_rank:
+            raise ValueError("Cannot remove the entire DeepSeek KV latent dimension.")
         kv_a_idxs = torch.unique(
             torch.cat([kv_lora_idxs, kv_a_rope_idxs]), sorted=True
         )
@@ -100,9 +102,15 @@ class DeepseekV2GroupBuilder:
             group, cast(LinearBridge, hf_attn.kv_b_proj), kv_b_idxs, True, DG
         )
         
-        UniversalGroupBuilder.replace_linear_indices(
-            group, cast(LinearBridge, hf_attn.kv_b_proj), kv_lora_idxs, False, DG
-        )
+        if kv_lora_idxs.numel():
+            UniversalGroupBuilder.replace_linear_indices(
+                group, cast(LinearBridge, hf_attn.kv_b_proj), kv_lora_idxs, False, DG
+            )
+            UniversalGroupBuilder.replace_linear_indices(
+                group, cast(DeepseekV2RMSNorm, hf_attn.kv_a_layernorm._original_component).weight,
+                kv_lora_idxs, True, DG
+            )
+        
         UniversalGroupBuilder.replace_linear_indices(
             group, cast(LinearBridge, hf_attn.kv_a_proj_with_mqa), kv_a_idxs, True, DG
         )
@@ -113,11 +121,6 @@ class DeepseekV2GroupBuilder:
             group, cast(LinearBridge, hf_attn.o_proj), o_in_idxs,
             False, DG
         )
-
-        UniversalGroupBuilder.replace_linear_indices(  # suppose dont use lora for RMSNorm
-            group, cast(DeepseekV2RMSNorm, hf_attn.kv_a_layernorm._original_component).weight, kv_lora_idxs, True, DG
-        )
-        # TODO for q_a_layernorm also via q_lora_rank... another indices
 
     @staticmethod
     def get_correct_pruning_group_and_structural_setup_for_attn(
@@ -146,6 +149,24 @@ class DeepseekV2GroupBuilder:
             tp_pruning_function,
             idxs=q_idxs.tolist(),
         )
+
+        #-------------------------
+        # Q reaches the shared RoPE branch, not necessarily the KV latent branch.
+        # Trace the latter from kv_b.in only when it is explicitly pruned.
+        if kv_lora_idxs.numel():
+            latent_group = DG.get_pruning_group(
+                get_active_module_in_dep_graph_from_linear_bridge(
+                    cast(LinearBridge, hf_attn.kv_b_proj), tp.prune_linear_in_channels
+                ), 
+                tp.prune_linear_in_channels, 
+                idxs=kv_lora_idxs.tolist()
+            )
+            existing = {(dep.target, dep.handler) for dep, _ in group}
+            for dep, indices in latent_group:
+                # kv_a.out occurs in both groups; its combined indices are set below.
+                if (dep.target, dep.handler) not in existing:
+                    group.add_dep(dep, indices)
+        #-------------------------
 
         DeepseekV2GroupBuilder._replace_deepseek_mla_linear_indices(
             DG, hf_attn, group, kv_b_idxs, kv_lora_idxs, kv_a_idxs, o_in_idxs

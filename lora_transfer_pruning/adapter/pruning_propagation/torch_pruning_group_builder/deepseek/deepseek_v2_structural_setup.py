@@ -75,6 +75,7 @@ class DeepseekV2StructuralSetup:
                 f"Module {bridge_name}: DeepSeek Q group prunes all Q-NOPE or all Q-RoPE dimensions."
             )
         new_qk = new_nope + new_rope
+        new_kv_rank = hf_attn.kv_lora_rank - len(kv_b_in)
         removed_complex = set((rope_local // 2).tolist())
         keep_complex = torch.tensor(
             [i for i in range(old_rope // 2) if i not in removed_complex],
@@ -103,7 +104,9 @@ class DeepseekV2StructuralSetup:
             hf_attn.qk_head_dim = new_qk
             hf_attn.head_dim = new_qk
             hf_attn.scaling = new_qk ** -0.5
+            hf_attn.kv_lora_rank = new_kv_rank
             if getattr(attn, "_mla_params_initialized", False):
+                attn._kv_lora_rank = new_kv_rank
                 attn._qk_nope_head_dim = new_nope
                 attn._qk_rope_head_dim = new_rope
                 attn._qk_head_dim = new_qk

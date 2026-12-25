@@ -61,7 +61,7 @@ class ModelPretrainAccelerator(ModelPretrainAcceleration):
         original(model.training)
 
         def train(mode: bool = True) -> nn.Module:
-            if model.training != mode:
+            if model.training is not mode:
                 original(mode)
             return model
 

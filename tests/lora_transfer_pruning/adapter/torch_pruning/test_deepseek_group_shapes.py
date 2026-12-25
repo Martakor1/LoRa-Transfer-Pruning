@@ -10,8 +10,8 @@ from lora_transfer_pruning.core.prune_task_type import GroupPruneTask, ModelPrun
 from lora_transfer_pruning.usecase.local_pruning import LocalPruning
 
 
-@pytest.mark.parametrize('indices', [[1], [18], [1, 18]])
-def test_deepseek_q_mask_and_unpruned_latent_boundaries(indices):
+@pytest.mark.parametrize('indices, latent', [([1], None), ([18], None), ([1, 18], None), ([1, 18], [3, 5])])
+def test_deepseek_q_mask_and_latent_boundaries(indices, latent):
     config = DeepseekV2Config(
         hidden_size=64, intermediate_size=128, num_hidden_layers=1,
         num_attention_heads=4, num_key_value_heads=4, vocab_size=32,
@@ -33,7 +33,7 @@ def test_deepseek_q_mask_and_unpruned_latent_boundaries(indices):
     tokens = torch.tensor([[1, 2, 3, 4, 5]])
     local = LocalPruning(bridge, tokens)
     plan = local.get_torch_pruning_groups_and_structural_setups(ModelPruneTask({
-        'blocks.0.attn.q_proj': GroupPruneTask(cols=None, rows=indices),
+        'blocks.0.attn.q_proj': GroupPruneTask(cols=None, rows=indices, kv_lora_idxs_deepseek=latent),
     }))
     attn = bridge.blocks[0].attn
     q = attn.q_proj.original_component
@@ -54,9 +54,11 @@ def test_deepseek_q_mask_and_unpruned_latent_boundaries(indices):
     for group in plan.groups:
         group.prune()
     assert q.out_features == 4 * (24 - nope_removed - rope_removed)
-    assert attn.kv_b_proj.original_component.in_features == 32
+    rank = 32 - len(latent or [])
+    assert attn.kv_b_proj.original_component.in_features == rank
+    assert attn.kv_a_layernorm.original_component.weight.shape == (rank,)
     assert attn.kv_b_proj.original_component.out_features == 4 * (32 - nope_removed)
-    assert attn.kv_a_proj_with_mqa.original_component.out_features == 40 - rope_removed
+    assert attn.kv_a_proj_with_mqa.original_component.out_features == rank + 8 - rope_removed
     assert attn.o_proj.original_component.in_features == 64
     result = bridge(input=tokens, use_cache=False, return_type='logits')
     assert result.shape == (1, 5, 32)

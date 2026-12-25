@@ -9,7 +9,7 @@ from transformer_lens.HookedRootModule import HookedRootModule
 from lora_transfer_pruning.adapter.pruning_propagation.torch_pruning_group_builder.torch_pruning_group_builder import (
     TorchPruningGroupBuilder,
 )
-from lora_transfer_pruning.core.tl_adapters import ExpertBridge
+from lora_transfer_pruning.core.transformer_lens.expert_bank_bridge import ExpertBankBridge
 
 
 class Expert(nn.Module):
@@ -28,15 +28,18 @@ class Expert(nn.Module):
 
 
 class SparseModel(HookedRootModule):
-    def __init__(self, experts=None, route_first_expert=True):
+    def __init__(self, experts=None, route_first_expert=True, act_fn=None):
         super().__init__()
         self.config = SimpleNamespace(hidden_size=4)
         self.route_first_expert = route_first_expert
-        self.experts = nn.ModuleList()
-        for expert in experts if experts is not None else [Expert() for _ in range(3)]:
-            bridge = ExpertBridge(name='experts')
-            bridge.set_original_component(expert)
-            self.experts.append(bridge)
+        bank = nn.ModuleList(experts if experts is not None else [Expert() for _ in range(3)])
+        if act_fn is not None:
+            bank.act_fn = act_fn
+        self.experts = ExpertBankBridge(name='experts')
+        self.experts.set_original_component(bank)
+        for i, bridge in enumerate(self.experts):
+            bridge.set_original_component(bank[i])
+            bank[i] = bridge
         self.setup()
 
     @property
@@ -57,7 +60,8 @@ def test_single_graph_contains_all_experts_and_local_dependencies():
     graph = TorchPruningGroupBuilder(model, x).DG
 
     assert [expert.calls for expert in model.experts] == [2, 1, 1]
-    for expert in model.experts:
+    for bridge in model.experts:
+        expert = bridge.original_component
         assert expert.up_proj in graph.module2node
         assert expert.down_proj in graph.module2node
         group = graph.get_pruning_group(expert.up_proj, tp.prune_linear_out_channels, [1, 3])
@@ -70,8 +74,8 @@ def test_single_graph_contains_all_experts_and_local_dependencies():
             (expert.gate_proj, tp.prune_linear_out_channels): [1, 3],
             (expert.down_proj, tp.prune_linear_in_channels): [1, 3],
         }
-        assert not expert._forward_pre_hooks
-        assert all(not p.requires_grad for p in expert.parameters())
+        assert not bridge._forward_pre_hooks
+        assert all(not p.requires_grad for p in bridge.parameters())
     assert model.experts[1].input_spec == (torch.Size([1, 4]), torch.float32, True)
 
 
@@ -88,6 +92,12 @@ def test_normal_output_rng_and_existing_hooks_are_preserved():
     assert torch.equal(rng, torch.get_rng_state())
     assert list(model.experts[1]._forward_pre_hooks) == [handle.id]
     handle.remove()
+
+
+def test_synthetic_trace_skips_non_expert_bank_children():
+    model = SparseModel(act_fn=nn.SiLU())
+    _, *extra = TorchPruningGroupBuilder._trace_forward(model, torch.randn(2, 4))
+    assert len(extra) == 3
 
 
 def test_disconnected_expert_family_uses_config_input_size():
@@ -158,7 +168,7 @@ def test_builder_traces_lora_b_in_unrouted_bridged_expert():
             setattr(expert, name, bridge)
     model = SparseModel(experts=experts)
     builder = TorchPruningGroupBuilder(model, torch.randn(2, 4, requires_grad=True))
-    for expert in model.experts:
+    for expert in experts:
         target = expert.up_proj._original_component.lora_B['default']
         assert target in builder.DG.module2node
         group = builder.DG.get_pruning_group(target, tp.prune_linear_out_channels, [1, 3])
