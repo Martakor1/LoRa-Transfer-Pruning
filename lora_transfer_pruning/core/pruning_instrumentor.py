@@ -213,7 +213,11 @@ class PruningInstrumentor:
         rms_module.hook_out.add_hook(hook_for_rmsnorm, dir="fwd")
         
     @staticmethod
-    def prepare_mla_attention_bridge_for_pruning(attn_bridge: MLAAttentionBridge, q_indices: torch.Tensor):
+    def prepare_mla_attention_bridge_for_pruning(
+        attn_bridge: MLAAttentionBridge, q_indices: torch.Tensor,
+        active_adapters_source: Optional[Callable[[], list[str]]] = None,
+        adapter_name: Optional[str] = None,
+    ):
         ''' Fix scaling coefficient that use scaling = self._qk_head_dim ** (-0.5) because real _qk_head_dim
         changed. Gets real dim by substracting q_indices (with nope and pe parts) from attn.qk_head_dim.
         '''
@@ -226,4 +230,8 @@ class PruningInstrumentor:
         def hook(tensor: torch.Tensor, hook: HookPoint):
             return tensor * scale_correction
     
+        #for multiadapter case apply different scaling hook for different adapters
+        #TODO make notes about DYNAMIC and STATIC hooks. Dynamic doesnt doesnt need diff instances for diff adapters. Static need!
+        if active_adapters_source is not None and adapter_name is not None:
+            hook = PruningInstrumentor._lora_hook_wrapper(hook, active_adapters_source, adapter_name)
         attn_bridge.hook_attn_scores.add_hook(hook, dir="fwd")

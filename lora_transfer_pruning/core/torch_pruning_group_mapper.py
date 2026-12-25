@@ -64,7 +64,7 @@ class TorchPruningGroupMapper:
                             if not isinstance(target, torch.nn.Linear):
                                 pruning_fn = tp.prune_linear_out_channels if out_channels_need_to_be_pruned else tp.prune_linear_in_channels
                                 target = get_active_module_in_dep_graph_from_linear_bridge(original_bridge, pruning_fn)
-                            if (dep.layer is target):
+                            if (dep.layer is target): #SKIP LORA AB, GET ONLY BASE
                                 PruningInstrumentor.prepare_linear_for_pruning(original_bridge,
                                                                                cols,
                                                                                rows, 
@@ -80,13 +80,16 @@ class TorchPruningGroupMapper:
                     #if we compress q_proj in deepseek we should change scaling = self._qk_head_dim ** (-0.5)
                     original_bridge = cast(LinearBridge, model_bridge.get_submodule(dep.target.name.rpartition("._original_component")[0]))
                     bridge_name = tl_utils.get_absolute_tl_name(original_bridge)
-                    if (bridge_name.endswith(".q_proj")
-                            and len(idxs) > 0 
-                            and dep.pruning_fn.__name__.endswith("out_channels")
+                    if (bridge_name.endswith(".q_proj") and len(idxs) > 0 and dep.pruning_fn.__name__.endswith("out_channels")):
+                        if dep.layer is not get_active_module_in_dep_graph_from_linear_bridge( #SKIP LORA AB, GET ONLY BASE
+                            original_bridge, tp.prune_linear_out_channels
                         ):
+                            continue
                         attn_bridge = model_bridge.get_submodule(bridge_name[:-7])
                         assert isinstance(attn_bridge, MLAAttentionBridge)
-                        PruningInstrumentor.prepare_mla_attention_bridge_for_pruning(attn_bridge, torch.tensor(idxs))
+                        PruningInstrumentor.prepare_mla_attention_bridge_for_pruning(
+                            attn_bridge, torch.tensor(idxs), active_adapters_source, prune_task_name
+                        )
 
         
     @staticmethod
